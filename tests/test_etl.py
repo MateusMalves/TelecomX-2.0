@@ -4,6 +4,7 @@ Unit tests cover clean()/aggregate()/summary()/quality in isolation;
 integration tests exercise run() end to end (extract -> clean ->
 validate -> silver/gold writes) against temporary directories.
 """
+
 import json
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from src.quality import (
     DataQualityError,
     QualityConfig,
     check_quality,
+    check_quality_report,
     validate_or_raise,
 )
 
@@ -130,8 +132,14 @@ def _raw_frame() -> pd.DataFrame:
     )
 
 
-def _record(customer_id="0001-AAA", churn="Yes", tenure=2, monthly=80.0,
-            total="160.0", contract="Month-to-month"):
+def _record(
+    customer_id="0001-AAA",
+    churn="Yes",
+    tenure=2,
+    monthly=80.0,
+    total="160.0",
+    contract="Month-to-month",
+):
     """One nested raw JSON record, as in TelecomX_Data.json."""
     return {
         "customerID": customer_id,
@@ -172,17 +180,29 @@ def _valid_records():
     # 1 churned of 4 -> 25% churn, inside the default quality band.
     return [
         _record("0001-AAA", churn="Yes"),
-        _record("0002-BBB", churn="No", tenure=60, monthly=50.0,
-                total="3000.0", contract="Two year"),
-        _record("0003-CCC", churn="No", tenure=24, monthly=60.0,
-                total="1440.0", contract="One year"),
-        _record("0004-DDD", churn="No", tenure=12, monthly=40.0,
-                total="480.0"),
+        _record(
+            "0002-BBB",
+            churn="No",
+            tenure=60,
+            monthly=50.0,
+            total="3000.0",
+            contract="Two year",
+        ),
+        _record(
+            "0003-CCC",
+            churn="No",
+            tenure=24,
+            monthly=60.0,
+            total="1440.0",
+            contract="One year",
+        ),
+        _record("0004-DDD", churn="No", tenure=12, monthly=40.0, total="480.0"),
         _record("0005-EEE", churn="", tenure=1),  # dropped: blank churn
     ]
 
 
 # --- clean() transforms -------------------------------------------------
+
 
 def test_clean_drops_blank_churn_and_blank_total():
     cleaned = clean(_raw_frame())
@@ -209,8 +229,16 @@ def test_avg_historical_monthly_charges_falls_back_when_tenure_zero():
 
 @pytest.mark.parametrize(
     "tenure,band",
-    [(0, "0-12"), (12, "0-12"), (13, "13-24"), (24, "13-24"),
-     (25, "25-48"), (48, "25-48"), (49, "49-72"), (72, "49-72")],
+    [
+        (0, "0-12"),
+        (12, "0-12"),
+        (13, "13-24"),
+        (24, "13-24"),
+        (25, "25-48"),
+        (48, "25-48"),
+        (49, "49-72"),
+        (72, "49-72"),
+    ],
 )
 def test_tenure_band_exact_boundaries(tenure, band):
     frame = _raw_frame().iloc[[0]].copy()
@@ -220,8 +248,15 @@ def test_tenure_band_exact_boundaries(tenure, band):
 
 @pytest.mark.parametrize(
     "monthly,band",
-    [(0.0, "<35"), (35.0, "<35"), (35.01, "35-65"), (65.0, "35-65"),
-     (65.01, "65-90"), (90.0, "65-90"), (90.01, ">90")],
+    [
+        (0.0, "<35"),
+        (35.0, "<35"),
+        (35.01, "35-65"),
+        (65.0, "35-65"),
+        (65.01, "65-90"),
+        (90.0, "65-90"),
+        (90.01, ">90"),
+    ],
 )
 def test_monthly_band_exact_boundaries(monthly, band):
     frame = _raw_frame().iloc[[0]].copy()
@@ -248,15 +283,20 @@ def test_summary_counts():
 
 # --- input schema validation --------------------------------------------
 
+
 def test_clean_rejects_missing_column_naming_it():
     frame = _raw_frame().drop(columns=["account.Contract"])
-    with pytest.raises(InputSchemaError, match=r"missing input columns.*account\.Contract"):
+    with pytest.raises(
+        InputSchemaError, match=r"missing input columns.*account\.Contract"
+    ):
         clean(frame)
 
 
 def test_clean_rejects_extra_column_naming_it():
     frame = _raw_frame().assign(**{"surprise.field": 1})
-    with pytest.raises(InputSchemaError, match=r"unexpected input columns.*surprise\.field"):
+    with pytest.raises(
+        InputSchemaError, match=r"unexpected input columns.*surprise\.field"
+    ):
         clean(frame)
 
 
@@ -303,6 +343,7 @@ def test_clean_rejects_invalid_types(column, value):
 
 # --- extract() errors ----------------------------------------------------
 
+
 def test_extract_missing_file(tmp_path):
     with pytest.raises(FileNotFoundError, match="raw data file not found"):
         extract(tmp_path / "does-not-exist.json")
@@ -325,7 +366,9 @@ def test_extract_rejects_incomplete_schema(tmp_path):
     record = _record()
     del record["account"]["Contract"]
     path = _write_raw(tmp_path, [record])
-    with pytest.raises(InputSchemaError, match=r"missing input columns.*account\.Contract"):
+    with pytest.raises(
+        InputSchemaError, match=r"missing input columns.*account\.Contract"
+    ):
         extract(path)
 
 
@@ -337,6 +380,7 @@ def test_extract_reads_real_raw_file():
 
 
 # --- quality checks ------------------------------------------------------
+
 
 def test_quality_flags_duplicates_and_bad_churn():
     cleaned = clean(_raw_frame())
@@ -391,10 +435,20 @@ def test_quality_plausible_limits(column, value, needle):
 def test_quality_config_custom_churn_band():
     cleaned = clean(_raw_frame())  # churn rate 0.5
     assert check_quality(cleaned) == []  # default band includes 0.5
+    # The churn band is a BUSINESS rule: outside it warns, never fails.
     strict = QualityConfig(max_churn_rate=0.40)
-    assert any("outside plausible band" in f for f in check_quality(cleaned, strict))
-    permissive = QualityConfig(min_churn_rate=0.0, max_churn_rate=1.0,
-                               max_tenure_months=120)
+    report = check_quality_report(cleaned, strict)
+    assert report.ok and report.failures == ()
+    assert len(report.warnings) == 1
+    warning = report.warnings[0]
+    assert warning.rule == "churn_rate_band"
+    assert warning.category == "business"
+    assert "outside plausible band" in warning.message
+    assert check_quality(cleaned, strict) == []
+    validate_or_raise(cleaned, strict)  # must not raise
+    permissive = QualityConfig(
+        min_churn_rate=0.0, max_churn_rate=1.0, max_tenure_months=120
+    )
     cleaned.loc[0, "tenure"] = 100
     assert check_quality(cleaned, permissive) == []
 
@@ -405,6 +459,7 @@ def test_quality_config_rejects_invalid_band():
 
 
 # --- run() integration ---------------------------------------------------
+
 
 def test_run_end_to_end_writes_silver_gold_and_summary(tmp_path):
     raw_file = _write_raw(tmp_path, _valid_records())
@@ -430,25 +485,32 @@ def test_run_end_to_end_writes_silver_gold_and_summary(tmp_path):
     assert "avg_historical_monthly_charges" in silver.columns
     assert "daily_charges" not in silver.columns
 
-    for name in ("churn_by_contract", "churn_by_payment_method",
-                 "churn_by_internet_service", "churn_by_tenure_band",
-                 "churn_by_monthly_band"):
+    for name in (
+        "churn_by_contract",
+        "churn_by_payment_method",
+        "churn_by_internet_service",
+        "churn_by_tenure_band",
+        "churn_by_monthly_band",
+        "churn_by_internet_security_support",
+    ):
         assert (gold_dir / f"{name}.parquet").exists()
         assert (gold_dir / f"{name}.csv").exists()
 
 
 def test_run_missing_file(tmp_path):
     with pytest.raises(FileNotFoundError):
-        run(raw_file=tmp_path / "nope.json",
-            silver_dir=tmp_path / "silver", gold_dir=tmp_path / "gold")
+        run(
+            raw_file=tmp_path / "nope.json",
+            silver_dir=tmp_path / "silver",
+            gold_dir=tmp_path / "gold",
+        )
 
 
 def test_run_corrupt_json(tmp_path):
     path = tmp_path / "raw.json"
     path.write_text("[{broken", encoding="utf-8")
     with pytest.raises(InputSchemaError, match="corrupt JSON"):
-        run(raw_file=path, silver_dir=tmp_path / "silver",
-            gold_dir=tmp_path / "gold")
+        run(raw_file=path, silver_dir=tmp_path / "silver", gold_dir=tmp_path / "gold")
 
 
 def test_run_incomplete_schema(tmp_path):
@@ -456,8 +518,7 @@ def test_run_incomplete_schema(tmp_path):
     del record["customer"]["tenure"]
     path = _write_raw(tmp_path, [record])
     with pytest.raises(InputSchemaError, match="missing input columns"):
-        run(raw_file=path, silver_dir=tmp_path / "silver",
-            gold_dir=tmp_path / "gold")
+        run(raw_file=path, silver_dir=tmp_path / "silver", gold_dir=tmp_path / "gold")
 
 
 def test_run_duplicate_customer_id_fails_quality(tmp_path):
@@ -467,8 +528,7 @@ def test_run_duplicate_customer_id_fails_quality(tmp_path):
     records.append(_record("0001-AAA", churn="No", contract="Two year"))
     path = _write_raw(tmp_path, records)
     with pytest.raises(DataQualityError, match="duplicate customer_id"):
-        run(raw_file=path, silver_dir=tmp_path / "silver",
-            gold_dir=tmp_path / "gold")
+        run(raw_file=path, silver_dir=tmp_path / "silver", gold_dir=tmp_path / "gold")
 
 
 def test_run_is_idempotent_and_removes_stale_gold(tmp_path):
@@ -499,3 +559,162 @@ def test_run_is_idempotent_and_removes_stale_gold(tmp_path):
         pd.testing.assert_frame_equal(pd.read_parquet(gold_dir / name), frame)
     assert not (gold_dir / "churn_by_legacy.parquet").exists()
     assert not (gold_dir / "churn_by_legacy.csv").exists()
+
+
+# --- quality diagnostics, duplicate policy, artifact schemas --------------
+
+
+def test_quality_report_diagnostics_count_and_examples():
+    cleaned = clean(_raw_frame())
+    bad = cleaned.copy()
+    bad.loc[0, "monthly_charges"] = -5.0
+    bad.loc[1, "monthly_charges"] = -1.0
+    report = check_quality_report(bad)
+    assert not report.ok
+    failure = next(f for f in report.failures if f.rule == "negative_monthly_charges")
+    assert failure.category == "structural"
+    assert failure.count == 2
+    assert set(failure.examples) == {"0001-AAA", "0002-BBB"}
+    assert "0001-AAA" in str(failure)
+    with pytest.raises(DataQualityError) as excinfo:
+        validate_or_raise(bad)
+    assert excinfo.value.report is not None
+    assert excinfo.value.report.failures == report.failures
+
+
+def test_exact_duplicates_dropped_divergent_duplicates_rejected():
+    frame = _raw_frame()
+    exact = pd.concat([frame, frame.iloc[[0]]], ignore_index=True)
+    cleaned = clean(exact)
+    assert cleaned["customer_id"].tolist().count("0001-AAA") == 1
+    assert check_quality(cleaned) == []
+
+    divergent = _raw_frame()
+    twin = divergent.iloc[[0]].copy()
+    twin["account.Contract"] = "Two year"  # same id, different data
+    divergent = pd.concat([divergent, twin], ignore_index=True)
+    cleaned = clean(divergent)
+    assert cleaned["customer_id"].tolist().count("0001-AAA") == 2
+    report = check_quality_report(cleaned)
+    failure = next(f for f in report.failures if f.rule == "duplicate_customer_id")
+    assert failure.count == 1
+    assert failure.examples == ("0001-AAA",)
+
+
+@pytest.mark.parametrize(
+    "column,value,needle",
+    [
+        ("monthly_charges", float("nan"), "null values in monthly_charges"),
+        ("monthly_charges", float("inf"), "non-finite values in monthly_charges"),
+        ("monthly_charges", float("-inf"), "non-finite values in monthly_charges"),
+        ("total_charges", float("inf"), "non-finite values in total_charges"),
+        ("tenure", float("nan"), "null values in tenure"),
+        ("tenure", float("inf"), "non-finite values in tenure"),
+        ("churn_flag", float("nan"), "null values in churn_flag"),
+    ],
+)
+def test_quality_flags_nan_and_infinities(column, value, needle):
+    cleaned = clean(_raw_frame())
+    cleaned[column] = cleaned[column].astype(float)
+    cleaned.loc[0, column] = value
+    assert any(needle in f for f in check_quality(cleaned))
+
+
+def test_run_records_business_warning_without_failing(tmp_path):
+    # 3 of 4 churned -> 75% churn, outside the default 5%-50% band.
+    records = [
+        _record("0001-AAA", churn="Yes"),
+        _record("0002-BBB", churn="Yes"),
+        _record("0003-CCC", churn="Yes"),
+        _record("0004-DDD", churn="No"),
+    ]
+    path = _write_raw(tmp_path, records)
+    result = run(
+        raw_file=path, silver_dir=tmp_path / "silver", gold_dir=tmp_path / "gold"
+    )
+    assert result["churn_rate"] == 0.75
+    assert len(result["quality_warnings"]) == 1
+    assert "churn_rate_band" in result["quality_warnings"][0]
+    on_disk = json.loads(
+        (tmp_path / "gold" / "summary.json").read_text(encoding="utf-8")
+    )
+    assert on_disk == result
+
+
+def test_generated_artifact_schemas_and_content(tmp_path):
+    raw_file = _write_raw(tmp_path, _valid_records())
+    silver_dir, gold_dir = tmp_path / "silver", tmp_path / "gold"
+    result = run(raw_file=raw_file, silver_dir=silver_dir, gold_dir=gold_dir)
+
+    silver = pd.read_parquet(silver_dir / "customers.parquet")
+    expected_silver = {
+        "customer_id",
+        "churn",
+        "churn_flag",
+        "gender",
+        "senior_citizen",
+        "partner",
+        "dependents",
+        "tenure",
+        "phone_service",
+        "multiple_lines",
+        "internet_service",
+        "online_security",
+        "online_backup",
+        "device_protection",
+        "tech_support",
+        "streaming_tv",
+        "streaming_movies",
+        "contract",
+        "paperless_billing",
+        "payment_method",
+        "monthly_charges",
+        "total_charges",
+        "avg_historical_monthly_charges",
+        "tenure_band",
+        "monthly_band",
+    }
+    assert set(silver.columns) == expected_silver
+    assert silver["customer_id"].is_unique
+    assert set(silver["churn_flag"].unique()) <= {0, 1}
+    assert silver["tenure"].dtype.kind == "i"
+    assert silver["monthly_charges"].dtype.kind == "f"
+    assert not silver.isna().any().any()
+
+    for name in (
+        "churn_by_contract",
+        "churn_by_payment_method",
+        "churn_by_internet_service",
+        "churn_by_tenure_band",
+        "churn_by_monthly_band",
+    ):
+        parquet = pd.read_parquet(gold_dir / f"{name}.parquet")
+        csv = pd.read_csv(gold_dir / f"{name}.csv")
+        assert list(parquet.columns) == [
+            "dimension",
+            "customers",
+            "churned",
+            "churn_rate",
+        ]
+        pd.testing.assert_frame_equal(parquet, csv)
+        assert parquet["customers"].sum() == result["customers"]
+        assert parquet["churned"].sum() == result["churned"]
+        assert parquet["churn_rate"].between(0, 1).all()
+
+    on_disk = json.loads((gold_dir / "summary.json").read_text(encoding="utf-8"))
+    assert set(on_disk) == {
+        "customers",
+        "churned",
+        "churn_rate",
+        "avg_tenure_months",
+        "avg_monthly_charges",
+        "avg_total_charges",
+        "rows_raw",
+        "rows_clean",
+        "rows_dropped",
+        "quality_warnings",
+    }
+    assert isinstance(on_disk["customers"], int)
+    assert isinstance(on_disk["churn_rate"], float)
+    assert on_disk["quality_warnings"] == []
+    assert on_disk["rows_raw"] == on_disk["rows_clean"] + on_disk["rows_dropped"]

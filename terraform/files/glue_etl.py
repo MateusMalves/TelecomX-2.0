@@ -1,14 +1,15 @@
-"""Glue ETL skeleton for TelecomX 2.0 (runs on AWS Glue, NOT locally).
+"""Glue ETL SKELETON for TelecomX 2.0 — NOT IMPLEMENTED.
 
-Upload to s3://<raw-bucket>/scripts/glue_etl.py, then run the Glue job
-`telecomx-dev-etl` from the console or CLI. It mirrors src/etl.py:
-read TelecomX_Data.json from the raw bucket, clean it with the same
-rules (drop blank Churn / blank total charges, drop duplicates,
-churn_flag, avg_historical_monthly_charges, tenure/monthly bands), validate, and write
-silver + gold Parquet to the curated bucket.
+This file does not read, transform or write any data. It only
+initialises a Glue job and logs the S3 paths a future implementation
+would use. Running it produces no silver/gold output.
 
-Local development and tests live in src/etl.py — change the logic
-there first, then port it here.
+The implemented, tested pipeline is the local Pandas ETL in
+``src/etl.py`` — that is the source of truth (see
+``docs/adr/0003-pandas-source-of-truth.md``). A PySpark port is
+future work, justified only if data volume outgrows a single
+machine; it is not required to evaluate this project, and no AWS
+deploy is kept running for it.
 """
 import sys
 
@@ -25,15 +26,13 @@ glue_context = GlueContext(sc)
 job = Job(glue_context)
 job.init(args["JOB_NAME"], args)
 
-spark = glue_context.spark_session
 raw_path = f"s3://{args['RAW_BUCKET']}/raw/TelecomX_Data.json"
 silver_path = f"s3://{args['CURATED_BUCKET']}/silver/"
 gold_path = f"s3://{args['CURATED_BUCKET']}/gold/"
 
-# TODO: port src/etl.py clean() + aggregate() to Spark here.
-# The local ETL is the source of truth; this file is intentionally a
-# skeleton until the first real Glue run is tested in dev.
-print(f"Glue ETL skeleton: {raw_path} -> {silver_path} / {gold_path}")
-print("Implement the Spark transforms from src/etl.py before running.")
+print("WARNING: Glue ETL skeleton — no data was processed.")
+print(f"Planned input:  {raw_path}")
+print(f"Planned output: {silver_path} and {gold_path}")
+print("Implemented pipeline: src/etl.py (local, Pandas).")
 
 job.commit()

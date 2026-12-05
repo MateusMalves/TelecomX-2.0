@@ -20,6 +20,7 @@ in "<35", 65.00 in "35-65" and 90.00 in "65-90".
 
 Run:  python -m src.etl   (from the repo root)
 """
+
 from __future__ import annotations
 
 import json
@@ -29,7 +30,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.quality import QualityConfig, validate_or_raise
+from src.quality import DataQualityError, QualityConfig, check_quality_report
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW_FILE = ROOT / "data" / "raw" / "TelecomX_Data.json"
@@ -111,9 +112,7 @@ def extract(path: Path = RAW_FILE) -> pd.DataFrame:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except json.JSONDecodeError as exc:
-        raise InputSchemaError(
-            f"corrupt JSON in raw data file {path}: {exc}"
-        ) from exc
+        raise InputSchemaError(f"corrupt JSON in raw data file {path}: {exc}") from exc
     except UnicodeDecodeError as exc:
         raise InputSchemaError(
             f"raw data file {path} is not valid UTF-8 JSON: {exc}"
@@ -124,9 +123,7 @@ def extract(path: Path = RAW_FILE) -> pd.DataFrame:
             f"got {type(data).__name__} in {path}"
         )
     if not all(isinstance(record, dict) for record in data):
-        raise InputSchemaError(
-            f"every raw JSON record must be an object in {path}"
-        )
+        raise InputSchemaError(f"every raw JSON record must be an object in {path}")
     return validate_input_schema(pd.json_normalize(data))
 
 
@@ -175,7 +172,17 @@ def clean(df: pd.DataFrame) -> pd.DataFrame:
     Validates the input schema before touching any column. Rows with
     a blank/non-Yes/No Churn label or blank total charges are dropped
     (v1 behaviour); every other null, blank or invalid-typed value is
-    an InputSchemaError naming the column.
+    an InputSchemaError naming the column. Numeric columns (tenure,
+    monthly_charges, senior_citizen, total_charges) are converted
+    explicitly via _coerce_numeric, so invalid values fail naming the
+    column instead of surfacing as a bare astype() error.
+
+    Duplicate policy: *exact* duplicate rows (every field identical)
+    are dropped here, as in v1 — they carry no new information. A
+    repeated customer_id with *divergent* data is not an exact
+    duplicate, survives clean(), and is rejected by the structural
+    duplicate_customer_id quality rule, because silently picking one
+    version would corrupt the aggregates.
     """
     validate_input_schema(df)
     df = df.rename(columns=COLUMN_MAP).copy()
@@ -204,14 +211,10 @@ def clean(df: pd.DataFrame) -> pd.DataFrame:
 
     df["churn_flag"] = df["churn"].map({"Yes": 1, "No": 0}).astype(int)
     df["tenure"] = _coerce_numeric(df, "tenure", integer=True)
-    df["senior_citizen"] = _coerce_numeric(
-        df, "senior_citizen", integer=True
-    )
+    df["senior_citizen"] = _coerce_numeric(df, "senior_citizen", integer=True)
     bad_senior = sorted(set(df["senior_citizen"].unique()) - {0, 1})
     if bad_senior:
-        raise InputSchemaError(
-            f"senior_citizen values outside {{0, 1}}: {bad_senior}"
-        )
+        raise InputSchemaError(f"senior_citizen values outside {{0, 1}}: {bad_senior}")
     df["monthly_charges"] = _coerce_numeric(df, "monthly_charges")
 
     # Historical average monthly charges: total / tenure, where tenure
@@ -219,9 +222,11 @@ def clean(df: pd.DataFrame) -> pd.DataFrame:
     # not a daily figure.) Tenure 0 falls back to the current monthly
     # charge, the only monthly figure available for a new customer.
     df["avg_historical_monthly_charges"] = df.apply(
-        lambda r: r["total_charges"] / r["tenure"]
-        if r["tenure"] > 0
-        else r["monthly_charges"],
+        lambda r: (
+            r["total_charges"] / r["tenure"]
+            if r["tenure"] > 0
+            else r["monthly_charges"]
+        ),
         axis=1,
     )
 
@@ -259,19 +264,37 @@ def aggregate(df: pd.DataFrame) -> dict[str, pd.DataFrame]:
             ["churn_rate", "dimension"], ascending=[False, True]
         ).reset_index(drop=True)
 
+    # Cross aggregation behind the dashboard's fiber recommendation:
+    # internet_service x online_security x tech_support, with counts
+    # so rates are never read without their denominators.
+    cross = (
+        df.groupby(
+            ["internet_service", "online_security", "tech_support"],
+            dropna=False,
+        )
+        .agg(customers=("customer_id", "count"), churned=("churn_flag", "sum"))
+        .reset_index()
+    )
+    cross["churn_rate"] = (cross["churned"] / cross["customers"]).round(4)
+    cross = cross.sort_values(
+        ["churn_rate", "internet_service", "online_security", "tech_support"],
+        ascending=[False, True, True, True],
+    ).reset_index(drop=True)
+
     return {
         "churn_by_contract": by("contract"),
         "churn_by_payment_method": by("payment_method"),
         "churn_by_internet_service": by("internet_service"),
         "churn_by_tenure_band": by("tenure_band"),
         "churn_by_monthly_band": by("monthly_band"),
+        "churn_by_internet_security_support": cross,
     }
 
 
 def summary(df: pd.DataFrame) -> dict:
     """Overall counts for data/gold/summary.json."""
     return {
-        "customers": int(len(df)),
+        "customers": len(df),
         "churned": int(df["churn_flag"].sum()),
         "churn_rate": round(float(df["churn_flag"].mean()), 4),
         "avg_tenure_months": round(float(df["tenure"].mean()), 2),
@@ -296,7 +319,11 @@ def run(
     raw = extract(raw_file)
     n_raw = len(raw)
     silver = clean(raw)
-    validate_or_raise(silver, config=quality_config)
+    report = check_quality_report(silver, config=quality_config)
+    if report.failures:
+        raise DataQualityError(
+            "; ".join(str(f) for f in report.failures), report=report
+        )
 
     silver_dir.mkdir(parents=True, exist_ok=True)
     gold_dir.mkdir(parents=True, exist_ok=True)
@@ -318,8 +345,12 @@ def run(
     # file on disk and the returned dict are the same thing.
     result = summary(silver)
     result["rows_raw"] = n_raw
-    result["rows_clean"] = int(len(silver))
-    result["rows_dropped"] = n_raw - int(len(silver))
+    result["rows_clean"] = len(silver)
+    result["rows_dropped"] = n_raw - len(silver)
+    # Business-rule findings (e.g. churn rate outside the expected
+    # band) warn instead of failing; they travel with the summary so
+    # a reader of the gold layer can see them.
+    result["quality_warnings"] = [str(w) for w in report.warnings]
     (gold_dir / "summary.json").write_text(
         json.dumps(result, indent=2) + "\n", encoding="utf-8"
     )
@@ -329,9 +360,11 @@ def run(
 def main() -> int:
     try:
         result = run()
-    except Exception as exc:  # noqa: BLE001 - surface the failure plainly
+    except Exception as exc:
         print(f"ETL failed: {exc}", file=sys.stderr)
         return 1
+    for warning in result["quality_warnings"]:
+        print(f"ETL warning: {warning}", file=sys.stderr)
     print(
         f"ETL ok: {result['rows_raw']} raw -> {result['rows_clean']} clean "
         f"({result['rows_dropped']} dropped), "

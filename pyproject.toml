@@ -10,7 +10,35 @@ requires-python = ">=3.10"
 dependencies = ["pandas>=2.1", "pyarrow>=14", "streamlit>=1.30"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.4"]
+dev = [
+    "pytest>=7.4",
+    "pytest-cov>=5",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "pandas-stubs>=2.2",
+    "pip-audit>=2.7",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "RUF"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["src/etl.py", "src/quality.py"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+
+[tool.coverage.run]
+source = ["src.etl", "src.quality"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true

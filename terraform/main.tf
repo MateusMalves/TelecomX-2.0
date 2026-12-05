@@ -12,6 +12,9 @@ data "aws_caller_identity" "current" {}
 
 locals {
   name_prefix    = "${var.project}-${var.environment}"
+  glue_catalog   = "arn:aws:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:catalog"
+  glue_database  = "arn:aws:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:database/${var.project}_${var.environment}"
+  glue_tables    = "arn:aws:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:table/${var.project}_${var.environment}/*"
   raw_bucket     = "${local.name_prefix}-raw-${data.aws_caller_identity.current.account_id}"
   curated_bucket = "${local.name_prefix}-curated-${data.aws_caller_identity.current.account_id}"
   tags = {
@@ -110,7 +113,7 @@ resource "aws_iam_role_policy" "glue_crawler" {
       {
         Effect   = "Allow"
         Action   = ["glue:GetDatabase", "glue:GetTable", "glue:CreateTable", "glue:UpdateTable"]
-        Resource = "*"
+        Resource = [local.glue_catalog, local.glue_database, local.glue_tables]
       },
       {
         Effect   = "Allow"
@@ -121,7 +124,12 @@ resource "aws_iam_role_policy" "glue_crawler" {
   })
 }
 
-# Glue ETL job role — read raw, read/write curated, write logs.
+# Glue ETL job role — read raw, write curated, write logs.
+# Deliberately NO s3:DeleteObject: nothing in this pipeline deletes
+# objects (overwrites use PutObject; bucket versioning retains old
+# versions). s3:GetObject on curated is kept because Spark/Glue
+# checks existing output before writing; ListBucket is required by
+# S3 access patterns on both buckets.
 resource "aws_iam_role" "glue_job" {
   name = "${local.name_prefix}-glue-job"
   assume_role_policy = jsonencode({
@@ -142,19 +150,25 @@ resource "aws_iam_role_policy" "glue_job" {
     Version = "2012-10-17"
     Statement = [
       {
-        Effect = "Allow"
-        Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"]
-        Resource = [
-          aws_s3_bucket.raw.arn, "${aws_s3_bucket.raw.arn}/*",
-          aws_s3_bucket.curated.arn, "${aws_s3_bucket.curated.arn}/*",
-        ]
+        Sid      = "ReadRaw"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:ListBucket"]
+        Resource = [aws_s3_bucket.raw.arn, "${aws_s3_bucket.raw.arn}/*"]
       },
       {
+        Sid      = "WriteCurated"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:ListBucket"]
+        Resource = [aws_s3_bucket.curated.arn, "${aws_s3_bucket.curated.arn}/*"]
+      },
+      {
+        Sid      = "GlueCatalogThisDatabaseOnly"
         Effect   = "Allow"
         Action   = ["glue:GetDatabase", "glue:GetTable", "glue:CreateTable", "glue:UpdateTable"]
-        Resource = "*"
+        Resource = [local.glue_catalog, local.glue_database, local.glue_tables]
       },
       {
+        Sid      = "GlueLogs"
         Effect   = "Allow"
         Action   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
         Resource = "arn:aws:logs:*:*:log-group:/aws-glue/*"
@@ -261,10 +275,11 @@ resource "aws_glue_crawler" "raw" {
   tags = local.tags
 }
 
-# Skeleton Glue job. The script (terraform/files/glue_etl.py) must be
-# uploaded to s3://<raw-bucket>/scripts/glue_etl.py before running it;
-# see terraform/README.md. It is a thin Glue wrapper around the same
-# cleaning logic as src/etl.py.
+# PLANNED, NOT IMPLEMENTED: skeleton Glue job. The script
+# (terraform/files/glue_etl.py) only logs its input/output paths; it
+# does not read, transform or write any data. There is no functional
+# AWS pipeline yet — src/etl.py (Pandas, local) is the implementation.
+# See docs/adr/0003-pandas-source-of-truth.md.
 resource "aws_glue_job" "etl" {
   name              = "${local.name_prefix}-etl"
   role_arn          = aws_iam_role.glue_job.arn

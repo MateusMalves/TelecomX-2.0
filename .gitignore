@@ -9,3 +9,7 @@ __pycache__/
 data/silver/
 data/gold/
 .DS_Store
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/

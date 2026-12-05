@@ -34,6 +34,9 @@ a runtime one.
 ## Consequences
 The Glue path is demonstrated without provisioning Glue or paying
 for idle infrastructure (ADR 0004 still stands: nothing deployed).
-Known layout difference: Spark writes Parquet directories, Pandas
-single files. A real Glue run in AWS remains unproven and is a
+Parity is logical, not physical: tests compare columns, order,
+logical types, rows and aggregate values — not Parquet encoding,
+metadata, part-file layout or integer width (Spark int32 vs
+Pandas int64). Known layout difference: Spark writes Parquet
+directories, Pandas single files. A real Glue run in AWS remains unproven and is a
 separate, costed decision.

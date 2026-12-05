@@ -1,4 +1,6 @@
 # Optional: local Spark / Glue parity only. NOT a runtime or dev
 # dependency — the Pandas ETL needs neither Java nor Spark.
 # PySpark 3.5 mirrors the Glue 5.0 runtime; requires Java 17.
-pyspark>=3.5,<3.6
+# Pinned to the exact version the parity reference run used,
+# so local/CI Spark results are reproducible.
+pyspark==3.5.10

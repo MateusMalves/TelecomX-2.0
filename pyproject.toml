@@ -20,7 +20,7 @@ dev = [
 ]
 # Kept separate from dev so the default test job stays fast and
 # Java-free; CI runs the spark-marked tests in a dedicated job.
-spark = ["pyspark>=3.5,<3.6"]
+spark = ["pyspark==3.5.10"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

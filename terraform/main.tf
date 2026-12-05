@@ -166,9 +166,17 @@ resource "aws_iam_role_policy" "glue_crawler" {
     Version = "2012-10-17"
     Statement = [
       {
+        # Bucket-level and object-level actions are granted
+        # separately: ListBucket only on the bucket ARN,
+        # GetObject only on objects.
         Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:ListBucket"]
-        Resource = [aws_s3_bucket.raw.arn, "${aws_s3_bucket.raw.arn}/*"]
+        Action   = ["s3:ListBucket"]
+        Resource = [aws_s3_bucket.raw.arn]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["${aws_s3_bucket.raw.arn}/*"]
       },
       {
         Effect   = "Allow"
@@ -213,16 +221,31 @@ resource "aws_iam_role_policy" "glue_job" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid      = "ReadRaw"
+        # Bucket-level (ListBucket on the bucket ARN) and
+        # object-level (Get/Put/Delete on /*) grants are kept
+        # separate, so neither is broader than S3 requires.
+        Sid      = "ListRawBucket"
         Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:ListBucket"]
-        Resource = [aws_s3_bucket.raw.arn, "${aws_s3_bucket.raw.arn}/*"]
+        Action   = ["s3:ListBucket"]
+        Resource = [aws_s3_bucket.raw.arn]
       },
       {
-        Sid      = "WriteCurated"
+        Sid      = "ReadRawObjects"
         Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:PutObject", "s3:ListBucket"]
-        Resource = [aws_s3_bucket.curated.arn, "${aws_s3_bucket.curated.arn}/*"]
+        Action   = ["s3:GetObject"]
+        Resource = ["${aws_s3_bucket.raw.arn}/*"]
+      },
+      {
+        Sid      = "ListCuratedBucket"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = [aws_s3_bucket.curated.arn]
+      },
+      {
+        Sid      = "WriteCuratedObjects"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject"]
+        Resource = ["${aws_s3_bucket.curated.arn}/*"]
       },
       {
         Sid      = "OverwriteCuratedOnly"

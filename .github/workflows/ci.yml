@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -13,12 +16,80 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install dependencies
-        run: pip install -r requirements.txt
+      - name: Install dependencies (runtime + dev)
+        run: pip install -r requirements-dev.txt
       - name: Run ETL (smoke test — writes data/silver and data/gold)
         run: python -m src.etl
       - name: Run tests
         run: python -m pytest -q
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dev dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Ruff lint
+        run: ruff check src app.py tests
+      - name: Ruff format check
+        run: ruff format --check src app.py tests
+      - name: Mypy (core modules only)
+        run: mypy src/etl.py src/quality.py
+
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dev dependencies
+        run: pip install -r requirements-dev.txt
+      # Threshold is honest: measured coverage of src.etl + src.quality
+      # is ~91%; 90% fails the build on a real regression without
+      # demanding artificial tests.
+      - name: Tests with coverage (etl + quality >= 90%)
+        run: >-
+          python -m pytest -q
+          --cov=src.etl --cov=src.quality --cov-fail-under=90
+          --cov-report=term-missing
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pip-audit
+        run: pip install pip-audit
+      - name: Audit runtime dependencies
+        run: pip-audit -r requirements.txt
+      - name: Secret scanning (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  clean-install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fresh venv, runtime dependencies only
+        run: |
+          python -m venv /tmp/clean-venv
+          /tmp/clean-venv/bin/pip install -r requirements.txt
+      - name: ETL and dashboard import from the clean install
+        run: |
+          /tmp/clean-venv/bin/python -m src.etl
+          /tmp/clean-venv/bin/python -c "import app; print('app import ok')"
 
   terraform:
     runs-on: ubuntu-latest

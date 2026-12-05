@@ -235,7 +235,7 @@ resource "aws_glue_catalog_table" "customers_silver" {
       type = "double"
     }
     columns {
-      name = "daily_charges"
+      name = "avg_historical_monthly_charges"
       type = "double"
     }
     columns {

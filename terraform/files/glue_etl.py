@@ -4,7 +4,7 @@ Upload to s3://<raw-bucket>/scripts/glue_etl.py, then run the Glue job
 `telecomx-dev-etl` from the console or CLI. It mirrors src/etl.py:
 read TelecomX_Data.json from the raw bucket, clean it with the same
 rules (drop blank Churn / blank total charges, drop duplicates,
-churn_flag, daily_charges, tenure/monthly bands), validate, and write
+churn_flag, avg_historical_monthly_charges, tenure/monthly bands), validate, and write
 silver + gold Parquet to the curated bucket.
 
 Local development and tests live in src/etl.py — change the logic

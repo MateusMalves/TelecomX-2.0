@@ -26,11 +26,19 @@ locals {
 
 # ---------------------------------------------------------------- S3
 resource "aws_s3_bucket" "raw" {
+  #checkov:skip=CKV_AWS_144:Cross-region replication is cost/complexity with no benefit for a dev portfolio lake with fictional data (ADR 0004).
+  #checkov:skip=CKV_AWS_145:AES256 (SSE-S3) is deliberate; a customer KMS key adds cost/key management for fictional data.
+  #checkov:skip=CKV_AWS_18:Access logging needs a third log bucket; not justified for this dev lake (public access is blocked, versioning on).
+  #checkov:skip=CKV2_AWS_62:No event consumer exists; notifications would be artificial plumbing.
   bucket = local.raw_bucket
   tags   = local.tags
 }
 
 resource "aws_s3_bucket" "curated" {
+  #checkov:skip=CKV_AWS_144:Cross-region replication is cost/complexity with no benefit for a dev portfolio lake with fictional data (ADR 0004).
+  #checkov:skip=CKV_AWS_145:AES256 (SSE-S3) is deliberate; a customer KMS key adds cost/key management for fictional data.
+  #checkov:skip=CKV_AWS_18:Access logging needs a third log bucket; not justified for this dev lake (public access is blocked, versioning on).
+  #checkov:skip=CKV2_AWS_62:No event consumer exists; notifications would be artificial plumbing.
   bucket = local.curated_bucket
   tags   = local.tags
 }
@@ -83,6 +91,58 @@ resource "aws_s3_bucket_versioning" "curated" {
   }
 }
 
+# Expire transient outputs and old versions so a dev deploy does
+# not accumulate cost; silver/gold current versions never expire.
+resource "aws_s3_bucket_lifecycle_configuration" "raw" {
+  bucket = aws_s3_bucket.raw.id
+  rule {
+    id     = "expire-noncurrent-versions"
+    status = "Enabled"
+    filter {}
+    noncurrent_version_expiration {
+      noncurrent_days = 90
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "curated" {
+  bucket = aws_s3_bucket.curated.id
+  rule {
+    id     = "expire-transient-outputs"
+    status = "Enabled"
+    filter {
+      prefix = "athena-results/"
+    }
+    expiration {
+      days = 30
+    }
+  }
+  rule {
+    id     = "expire-glue-temp"
+    status = "Enabled"
+    filter {
+      prefix = "tmp/"
+    }
+    expiration {
+      days = 30
+    }
+  }
+  rule {
+    id     = "expire-noncurrent-versions"
+    status = "Enabled"
+    filter {}
+    noncurrent_version_expiration {
+      noncurrent_days = 90
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}
+
 # ---------------------------------------------------------------- IAM
 # Glue crawler role — least privilege: read raw, write Glue catalog,
 # write logs. No access to the curated bucket.
@@ -125,11 +185,14 @@ resource "aws_iam_role_policy" "glue_crawler" {
 }
 
 # Glue ETL job role — read raw, write curated, write logs.
-# Deliberately NO s3:DeleteObject: nothing in this pipeline deletes
-# objects (overwrites use PutObject; bucket versioning retains old
-# versions). s3:GetObject on curated is kept because Spark/Glue
-# checks existing output before writing; ListBucket is required by
-# S3 access patterns on both buckets.
+# s3:DeleteObject is granted ONLY on curated objects: Spark's
+# overwrite mode deletes the previous silver/gold part files (and
+# the ETL removes stale gold outputs), so a real Glue run fails
+# without it. The raw bucket stays read-only for the job, and
+# bucket versioning retains overwritten/deleted versions.
+# s3:GetObject on curated is kept because Spark/Glue checks
+# existing output before writing; ListBucket is required by S3
+# access patterns on both buckets.
 resource "aws_iam_role" "glue_job" {
   name = "${local.name_prefix}-glue-job"
   assume_role_policy = jsonencode({
@@ -160,6 +223,12 @@ resource "aws_iam_role_policy" "glue_job" {
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:PutObject", "s3:ListBucket"]
         Resource = [aws_s3_bucket.curated.arn, "${aws_s3_bucket.curated.arn}/*"]
+      },
+      {
+        Sid      = "OverwriteCuratedOnly"
+        Effect   = "Allow"
+        Action   = ["s3:DeleteObject"]
+        Resource = ["${aws_s3_bucket.curated.arn}/*"]
       },
       {
         Sid      = "GlueCatalogThisDatabaseOnly"
@@ -196,7 +265,7 @@ resource "aws_glue_catalog_table" "customers_silver" {
   }
 
   storage_descriptor {
-    location      = "s3://${aws_s3_bucket.curated.bucket}/silver/"
+    location      = "s3://${aws_s3_bucket.curated.bucket}/silver/customers.parquet/"
     input_format  = "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat"
     output_format = "org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat"
 
@@ -213,10 +282,6 @@ resource "aws_glue_catalog_table" "customers_silver" {
       type = "string"
     }
     columns {
-      name = "churn_flag"
-      type = "int"
-    }
-    columns {
       name = "gender"
       type = "string"
     }
@@ -225,19 +290,63 @@ resource "aws_glue_catalog_table" "customers_silver" {
       type = "int"
     }
     columns {
+      name = "partner"
+      type = "string"
+    }
+    columns {
+      name = "dependents"
+      type = "string"
+    }
+    columns {
       name = "tenure"
       type = "int"
+    }
+    columns {
+      name = "phone_service"
+      type = "string"
+    }
+    columns {
+      name = "multiple_lines"
+      type = "string"
+    }
+    columns {
+      name = "internet_service"
+      type = "string"
+    }
+    columns {
+      name = "online_security"
+      type = "string"
+    }
+    columns {
+      name = "online_backup"
+      type = "string"
+    }
+    columns {
+      name = "device_protection"
+      type = "string"
+    }
+    columns {
+      name = "tech_support"
+      type = "string"
+    }
+    columns {
+      name = "streaming_tv"
+      type = "string"
+    }
+    columns {
+      name = "streaming_movies"
+      type = "string"
     }
     columns {
       name = "contract"
       type = "string"
     }
     columns {
-      name = "payment_method"
+      name = "paperless_billing"
       type = "string"
     }
     columns {
-      name = "internet_service"
+      name = "payment_method"
       type = "string"
     }
     columns {
@@ -247,6 +356,10 @@ resource "aws_glue_catalog_table" "customers_silver" {
     columns {
       name = "total_charges"
       type = "double"
+    }
+    columns {
+      name = "churn_flag"
+      type = "int"
     }
     columns {
       name = "avg_historical_monthly_charges"
@@ -264,6 +377,7 @@ resource "aws_glue_catalog_table" "customers_silver" {
 }
 
 resource "aws_glue_crawler" "raw" {
+  #checkov:skip=CKV_AWS_195:A Glue security configuration with KMS-encrypted logs/bookmarks needs a customer KMS key; not justified for fictional dev data (S3 is SSE-S3, ADR 0004).
   name          = "${local.name_prefix}-raw-crawler"
   role          = aws_iam_role.glue_crawler.arn
   database_name = aws_glue_catalog_database.telecomx.name
@@ -275,15 +389,17 @@ resource "aws_glue_crawler" "raw" {
   tags = local.tags
 }
 
-# PLANNED, NOT IMPLEMENTED: skeleton Glue job. The script
-# (terraform/files/glue_etl.py) only logs its input/output paths; it
-# does not read, transform or write any data. There is no functional
-# AWS pipeline yet — src/etl.py (Pandas, local) is the implementation.
-# See docs/adr/0003-pandas-source-of-truth.md.
+# IMPLEMENTED, NOT DEPLOYED: the script (terraform/files/glue_etl.py)
+# is a real PySpark port of src/etl.py, executed locally with Spark
+# and proven by parity tests (tests/test_spark_parity.py). Glue 5.0
+# (Spark 3.5) matches the locally tested runtime. Nothing here has
+# been applied to AWS — see docs/adr/0004-no-permanent-aws-deploy.md
+# and docs/adr/0005-spark-port-parity.md.
 resource "aws_glue_job" "etl" {
+  #checkov:skip=CKV_AWS_195:A Glue security configuration with KMS-encrypted logs/bookmarks needs a customer KMS key; not justified for fictional dev data (S3 is SSE-S3, ADR 0004).
   name              = "${local.name_prefix}-etl"
   role_arn          = aws_iam_role.glue_job.arn
-  glue_version      = "4.0"
+  glue_version      = "5.0"
   worker_type       = var.glue_worker_type
   number_of_workers = var.glue_number_of_workers
   max_retries       = 1
@@ -314,6 +430,9 @@ resource "aws_athena_workgroup" "telecomx" {
     enforce_workgroup_configuration = true
     result_configuration {
       output_location = "s3://${aws_s3_bucket.curated.bucket}/athena-results/"
+      encryption_configuration {
+        encryption_option = "SSE_S3"
+      }
     }
   }
 

@@ -18,9 +18,15 @@ dev = [
     "pandas-stubs>=2.2",
     "pip-audit>=2.7",
 ]
+# Kept separate from dev so the default test job stays fast and
+# Java-free; CI runs the spark-marked tests in a dedicated job.
+spark = ["pyspark>=3.5,<3.6"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "spark: needs Java 17 + PySpark (requirements-spark.txt); skipped otherwise",
+]
 
 [tool.ruff]
 line-length = 88

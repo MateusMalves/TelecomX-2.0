@@ -13,3 +13,4 @@ data/gold/
 htmlcov/
 .mypy_cache/
 .ruff_cache/
+data/spark/

@@ -718,3 +718,95 @@ def test_generated_artifact_schemas_and_content(tmp_path):
     assert isinstance(on_disk["churn_rate"], float)
     assert on_disk["quality_warnings"] == []
     assert on_disk["rows_raw"] == on_disk["rows_clean"] + on_disk["rows_dropped"]
+
+
+# --- contract: summary <-> aggregates, exact silver schema, repeat runs ---
+
+
+def test_summary_consistent_with_every_gold_aggregate(tmp_path):
+    raw_file = _write_raw(tmp_path, _valid_records())
+    silver_dir, gold_dir = tmp_path / "silver", tmp_path / "gold"
+    result = run(raw_file=raw_file, silver_dir=silver_dir, gold_dir=gold_dir)
+    on_disk = json.loads((gold_dir / "summary.json").read_text(encoding="utf-8"))
+    assert on_disk == result
+
+    gold_files = sorted(gold_dir.glob("churn_by_*.parquet"))
+    # Five 1-D aggregates plus the internet x security x support cross.
+    assert len(gold_files) == 6
+    for gold_file in gold_files:
+        gold = pd.read_parquet(gold_file)
+        assert gold["customers"].sum() == result["customers"]
+        assert gold["churned"].sum() == result["churned"]
+        assert gold["customers"].dtype.kind == "i"
+        assert gold["churned"].dtype.kind == "i"
+        assert gold["churn_rate"].dtype.kind == "f"
+        expected_rate = (gold["churned"] / gold["customers"]).round(4)
+        pd.testing.assert_series_equal(
+            gold["churn_rate"], expected_rate, check_names=False
+        )
+
+    cross = pd.read_parquet(gold_dir / "churn_by_internet_security_support.parquet")
+    assert list(cross.columns) == [
+        "internet_service",
+        "online_security",
+        "tech_support",
+        "customers",
+        "churned",
+        "churn_rate",
+    ]
+    cross_csv = pd.read_csv(gold_dir / "churn_by_internet_security_support.csv")
+    pd.testing.assert_frame_equal(cross, cross_csv)
+
+
+def test_silver_exact_column_order_and_logical_types(tmp_path):
+    raw_file = _write_raw(tmp_path, _valid_records())
+    run(
+        raw_file=raw_file,
+        silver_dir=tmp_path / "silver",
+        gold_dir=tmp_path / "gold",
+    )
+    silver = pd.read_parquet(tmp_path / "silver" / "customers.parquet")
+    assert list(silver.columns) == [
+        "customer_id",
+        "churn",
+        "gender",
+        "senior_citizen",
+        "partner",
+        "dependents",
+        "tenure",
+        "phone_service",
+        "multiple_lines",
+        "internet_service",
+        "online_security",
+        "online_backup",
+        "device_protection",
+        "tech_support",
+        "streaming_tv",
+        "streaming_movies",
+        "contract",
+        "paperless_billing",
+        "payment_method",
+        "monthly_charges",
+        "total_charges",
+        "churn_flag",
+        "avg_historical_monthly_charges",
+        "tenure_band",
+        "monthly_band",
+    ]
+    for column in ("senior_citizen", "tenure", "churn_flag"):
+        assert silver[column].dtype.kind == "i", column
+    for column in ("monthly_charges", "total_charges"):
+        assert silver[column].dtype.kind == "f", column
+    assert silver["avg_historical_monthly_charges"].dtype.kind == "f"
+
+
+def test_run_idempotent_across_three_runs(tmp_path):
+    raw_file = _write_raw(tmp_path, _valid_records())
+    silver_dir, gold_dir = tmp_path / "silver", tmp_path / "gold"
+    results = [
+        run(raw_file=raw_file, silver_dir=silver_dir, gold_dir=gold_dir)
+        for _ in range(3)
+    ]
+    assert results[0] == results[1] == results[2]
+    silver = pd.read_parquet(silver_dir / "customers.parquet")
+    assert len(silver) == results[0]["rows_clean"]

@@ -13,8 +13,9 @@ Nothing is deployed to AWS and nothing needs to stay running to
 demonstrate the project. `terraform/` describes the planned AWS
 version of the same lake and is validated statically in CI
 (`fmt -check`, `init -backend=false`, `validate` — no credentials,
-no apply). IAM is least-privilege on paper: no `s3:DeleteObject`,
-Glue catalog access scoped to this project's database.
+no apply). IAM is least-privilege on paper: `s3:DeleteObject`
+only on curated objects (Spark overwrite needs it; raw stays
+read-only), Glue catalog access scoped to this project's database.
 
 ## Consequences
 The README separates implemented / CI-validated / planned, and no

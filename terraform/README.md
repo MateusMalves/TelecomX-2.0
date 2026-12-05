@@ -12,7 +12,7 @@
 | Glue database `telecomx_dev` | Catalog for the silver table |
 | Glue table `customers_silver` | External Parquet table over `s3://…/silver/` |
 | Glue crawler | Discovers the raw JSON schema |
-| Glue job `telecomx-dev-etl` | SKELETON — processes no data (see below) |
+| Glue job `telecomx-dev-etl` | PySpark ETL (Glue 5.0), implemented + parity-tested locally, not deployed |
 | Athena workgroup `telecomx-dev-wg` | Query the silver/gold tables, results in S3 |
 | IAM roles | Least-privilege Glue crawler / job roles |
 
@@ -20,12 +20,16 @@ Both buckets block public access, use AES-256 encryption at rest and
 have versioning enabled.
 
 IAM is least-privilege: the crawler reads only the raw bucket; the
-job reads raw and writes curated. Neither role has
-`s3:DeleteObject` (nothing here deletes objects; versioning retains
-old versions), and Glue catalog access is scoped to this project's
-database/tables instead of `Resource = "*"`. `s3:GetObject` on the
-curated bucket is kept for the job because Spark/Glue checks
-existing output before writing.
+job reads raw and writes curated. `s3:DeleteObject` is granted to
+the job only on curated objects, because Spark's overwrite mode
+deletes previous silver/gold part files (and the ETL removes stale
+gold outputs); the raw bucket stays read-only and versioning
+retains old versions. Glue catalog access is scoped to this
+project's database/tables instead of `Resource = "*"`.
+`s3:GetObject` on the curated bucket is kept for the job because
+Spark/Glue checks existing output before writing. Checkov runs in
+CI; its suppressions in `main.tf` are justified inline (dev lake,
+fictional data, no customer KMS key / replication / log bucket).
 
 ## Estimated cost (sa-east-1, dev, idle)
 
@@ -62,13 +66,11 @@ aws s3 cp files/glue_etl.py \
   s3://$(terraform output -raw raw_bucket)/scripts/glue_etl.py
 ```
 
-> Before a real first run, port the transforms from `src/etl.py` into
-> `files/glue_etl.py` (Spark) and prove parity against the Pandas
-> outputs — it is currently a skeleton that only logs its
-> input/output paths and processes no data. The local ETL is the
-> tested source of truth; there is no functional AWS pipeline until
-> that port is done, tested and run in dev. No deploy is required
-> to evaluate this project (see `../docs/adr/0004-no-permanent-aws-deploy.md`).
+> The Glue script is implemented and parity-tested locally with
+> Spark 3.5 (the Glue 5.0 runtime); see `../tests/test_spark_parity.py`
+> and `../docs/adr/0005-spark-port-parity.md`. What remains unproven
+> is a run inside AWS Glue itself. No deploy is required to evaluate
+> this project (see `../docs/adr/0004-no-permanent-aws-deploy.md`).
 
 Query with Athena (after the silver table is populated):
 

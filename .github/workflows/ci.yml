@@ -12,8 +12,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Install dependencies (runtime + dev)
@@ -26,24 +26,24 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Install dev dependencies
         run: pip install -r requirements-dev.txt
       - name: Ruff lint
-        run: ruff check src app.py tests
+        run: ruff check src app.py tests terraform/files/glue_etl.py
       - name: Ruff format check
-        run: ruff format --check src app.py tests
+        run: ruff format --check src app.py tests terraform/files/glue_etl.py
       - name: Mypy (core modules only)
         run: mypy src/etl.py src/quality.py
 
   coverage:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Install dev dependencies
@@ -60,10 +60,10 @@ jobs:
   security:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Install pip-audit
@@ -71,15 +71,15 @@ jobs:
       - name: Audit runtime dependencies
         run: pip-audit -r requirements.txt
       - name: Secret scanning (gitleaks)
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@dcedce43c6f43de0b836d1fe38946645c9c638dc # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   clean-install:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Fresh venv, runtime dependencies only
@@ -91,11 +91,29 @@ jobs:
           /tmp/clean-venv/bin/python -m src.etl
           /tmp/clean-venv/bin/python -c "import app; print('app import ok')"
 
+  # PySpark parity: needs a JDK, so it is separate from the fast
+  # default test job (where spark-marked tests skip: no pyspark).
+  spark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install dev + Spark dependencies
+        run: pip install -r requirements-dev.txt -r requirements-spark.txt
+      - name: Pandas <-> PySpark parity tests
+        run: python -m pytest -q -m spark
+
   terraform:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_version: "1.5.7"
       - name: Terraform fmt (check)
@@ -104,3 +122,12 @@ jobs:
         run: terraform -chdir=terraform init -backend=false
       - name: Terraform validate
         run: terraform -chdir=terraform validate
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      # Pinned version; suppressions in main.tf carry justifications
+      # (dev lake, fictional data, no permanent deploy — ADR 0004).
+      - name: Checkov (Terraform security scan)
+        run: |
+          pip install checkov==3.4.14
+          checkov -d terraform --framework terraform --compact

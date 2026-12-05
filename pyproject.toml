@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "telecomx-2"
+version = "2.0.0"
+description = "TelecomX 2.0 — churn ETL (local lake) + Terraform on AWS + Streamlit dashboard"
+requires-python = ">=3.10"
+dependencies = ["pandas>=2.1", "pyarrow>=14", "streamlit>=1.30"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
